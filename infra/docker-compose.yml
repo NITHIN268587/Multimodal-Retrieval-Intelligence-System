@@ -1,0 +1,91 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: mris-postgres
+    environment:
+      POSTGRES_USER: mris
+      POSTGRES_PASSWORD: mris_dev_password
+      POSTGRES_DB: mris
+    ports:
+      - "5433:5432"
+    volumes:
+      - mris_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mris -d mris"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: mris-redis
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.5
+    container_name: mris-qdrant
+    ports:
+      - "6335:6333"
+    volumes:
+      - mris_qdrant_data:/qdrant/storage
+
+  neo4j:
+    image: neo4j:5-community
+    container_name: mris-neo4j
+    environment:
+      NEO4J_AUTH: neo4j/mris_neo4j_password
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    volumes:
+      - mris_neo4j_data:/data
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: mris-backend
+    env_file:
+      - ../.env
+    environment:
+      MRIS_USE_SQLITE_FALLBACK: "false"
+      MRIS_DATABASE_URL: postgresql+asyncpg://mris:mris_dev_password@postgres:5432/mris
+      MRIS_USE_INMEMORY_BUS_FALLBACK: "false"
+      MRIS_REDIS_URL: redis://redis:6379/1
+      MRIS_QDRANT_MODE: remote
+      MRIS_QDRANT_URL: http://qdrant:6333
+      MRIS_KG_MODE: neo4j
+      MRIS_NEO4J_URI: bolt://neo4j:7687
+    ports:
+      - "8001:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    container_name: mris-frontend
+    environment:
+      NEXT_PUBLIC_MRIS_API_URL: http://localhost:8001
+    ports:
+      - "3001:3001"
+    depends_on:
+      - backend
+
+volumes:
+  mris_pg_data:
+  mris_redis_data:
+  mris_qdrant_data:
+  mris_neo4j_data:
