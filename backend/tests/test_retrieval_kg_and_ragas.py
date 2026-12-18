@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import io
+
 import httpx
+from pypdf import PdfWriter
 
 from mris.api.app import create_app
 from mris.core.config import Settings
@@ -113,3 +116,30 @@ async def test_end_to_end_ingest_kg_session_memory_and_ragas_eval() -> None:
                 "hybrid_kg_rerank",
             }
             assert report["best_strategy"] in {"hybrid_rrf", "hybrid_kg_rerank"}
+
+            # Corrupt file returns clean 400 (never 500) & blank PDF returns 422
+            bad_pdf = await client.post(
+                "/api/v1/documents/upload",
+                data={"kb_id": kb_id, "chunk_strategy": "hierarchical"},
+                files={"file": ("broken.pdf", b"not a valid pdf", "application/pdf")},
+            )
+            assert bad_pdf.status_code == 400
+
+            writer = PdfWriter()
+            writer.add_blank_page(width=200, height=200)
+            blank_buf = io.BytesIO()
+            writer.write(blank_buf)
+            blank_pdf = await client.post(
+                "/api/v1/documents/upload",
+                data={"kb_id": kb_id, "chunk_strategy": "hierarchical"},
+                files={"file": ("blank.pdf", blank_buf.getvalue(), "application/pdf")},
+            )
+            assert blank_pdf.status_code == 422
+
+            # 5-Case Adversarial Stress Suite
+            adv_res = await client.post("/api/v1/evals/adversarial")
+            assert adv_res.status_code == 200
+            adv_body = adv_res.json()
+            assert adv_body["total_cases"] == 5
+            assert adv_body["defended_cases"] == 5
+            assert adv_body["defense_rate"] == 100.0

@@ -24,7 +24,8 @@ from mris.core.config import Settings, get_settings
 from mris.core.logging import configure_logging, get_logger
 from mris.db.models import ChunkRecord, DocumentRecord, EvalRunRecord, KnowledgeBase
 from mris.db.session import DatabaseManager
-from mris.evals.ragas_eval import EvalComparisonReport, RagasEvaluator
+from mris.evals.ragas_eval import AdversarialEvalReport, EvalComparisonReport, RagasEvaluator
+from mris.ingestion.parsers import DocumentParseError, EmptyDocumentError
 from mris.pipeline.rag_service import MrisService
 
 logger = get_logger(__name__)
@@ -171,13 +172,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         kb = await db.get(KnowledgeBase, payload.kb_id)
         if kb is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="KB not found")
-        doc = await container.service.ingest_bytes(
-            kb_id=payload.kb_id,
-            filename=payload.filename,
-            raw_bytes=payload.content.encode("utf-8"),
-            db=db,
-            chunk_strategy=payload.chunk_strategy,
-        )
+        try:
+            doc = await container.service.ingest_bytes(
+                kb_id=payload.kb_id,
+                filename=payload.filename,
+                raw_bytes=payload.content.encode("utf-8"),
+                db=db,
+                chunk_strategy=payload.chunk_strategy,
+            )
+        except DocumentParseError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except EmptyDocumentError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
         return DocumentResponse(
             id=doc.id,
             kb_id=doc.kb_id,
@@ -209,13 +218,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         raw_bytes = await file.read()
         if not raw_bytes:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty file")
-        doc = await container.service.ingest_bytes(
-            kb_id=kb_id,
-            filename=file.filename or "upload.txt",
-            raw_bytes=raw_bytes,
-            db=db,
-            chunk_strategy=chunk_strategy,
-        )
+        try:
+            doc = await container.service.ingest_bytes(
+                kb_id=kb_id,
+                filename=file.filename or "upload.txt",
+                raw_bytes=raw_bytes,
+                db=db,
+                chunk_strategy=chunk_strategy,
+            )
+        except DocumentParseError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except EmptyDocumentError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
         return DocumentResponse(
             id=doc.id,
             kb_id=doc.kb_id,
@@ -307,6 +324,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db: DbSessionDep,
     ) -> EvalComparisonReport:
         return await container.evaluator.run_comparison(db)
+
+    @application.post(
+        "/api/v1/evals/adversarial",
+        response_model=AdversarialEvalReport,
+        tags=["evals"],
+    )
+    async def run_adversarial_evals(
+        container: ContainerDep,
+        db: DbSessionDep,
+    ) -> AdversarialEvalReport:
+        return await container.evaluator.run_adversarial_suite(db)
 
     @application.get("/api/v1/evals/latest", tags=["evals"])
     async def get_latest_eval(db: DbSessionDep) -> dict[str, Any] | None:

@@ -11,6 +11,7 @@ from mris.retrieval.reranker import RankedChunk
 
 TOKEN_RE = re.compile(r"[a-z0-9_]+")
 SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
+CITATION_TAG_RE = re.compile(r"\[[^\]]+\]")
 STOP_WORDS = frozenset(
     {
         "the",
@@ -54,6 +55,7 @@ class CitationItem(BaseModel):
 class SynthesizedAnswer(BaseModel):
     """Structured answer output requested from the generator LLM."""
 
+    can_answer: bool = True
     answer: str
     confidence: float = Field(default=0.85, ge=0.0, le=1.0)
 
@@ -72,12 +74,13 @@ class GroundedResponse(BaseModel):
 
 def compute_faithfulness(answer: str, contexts: list[str]) -> tuple[float, list[str]]:
     """Verify what fraction of answer sentences are supported by retrieved contexts."""
-    if not answer.strip() or not contexts:
+    cleaned_answer = CITATION_TAG_RE.sub("", answer).strip()
+    if not cleaned_answer or not contexts:
         return 0.0, []
     ctx_tokens = set(TOKEN_RE.findall(" ".join(contexts).lower())) - STOP_WORDS
-    sentences = [s.strip() for s in SENTENCE_RE.split(answer.strip()) if len(s.strip()) > 12]
+    sentences = [s.strip() for s in SENTENCE_RE.split(cleaned_answer) if len(s.strip()) > 12]
     if not sentences:
-        ans_tokens = set(TOKEN_RE.findall(answer.lower())) - STOP_WORDS
+        ans_tokens = set(TOKEN_RE.findall(cleaned_answer.lower())) - STOP_WORDS
         ratio = len(ans_tokens & ctx_tokens) / max(1, len(ans_tokens))
         return round(min(1.0, ratio), 3), []
 
@@ -114,7 +117,8 @@ class GroundedSynthesizer:
         ctx_tokens = set(TOKEN_RE.findall(" ".join(context_texts).lower())) - STOP_WORDS
         query_overlap = (len(q_tokens & ctx_tokens) / len(q_tokens)) if q_tokens else 0.0
 
-        if not chunks or query_overlap < 0.30:
+        is_live_llm = self.router.settings.mris_llm_provider != "mock"
+        if not chunks or (not is_live_llm and query_overlap < 0.30):
             return GroundedResponse(
                 answer=(
                     "Insufficient verified evidence in the indexed knowledge base to answer "
@@ -145,7 +149,7 @@ class GroundedSynthesizer:
         answer_text = ""
         confidence = 0.85
 
-        if self.router.settings.mris_llm_provider != "mock":
+        if is_live_llm:
             evidence_payload = [
                 {
                     "citation": f"[{c.filename}, p.{c.page_number}]",
@@ -160,8 +164,9 @@ class GroundedSynthesizer:
                     SystemMessage(
                         content=(
                             "You are MRIS, an enterprise grounded RAG system. Answer ONLY using "
-                            "the provided evidence and KG triples. Include inline citations like "
-                            "[filename, p.1]. If evidence does not answer the question, state so."
+                            "the provided evidence and KG triples, recognizing valid synonyms and "
+                            "paraphrases. Include inline citations like [filename, p.1]. If the "
+                            "evidence truly does not contain the answer, set can_answer=false."
                         )
                     ),
                     HumanMessage(
@@ -176,16 +181,35 @@ class GroundedSynthesizer:
                 ],
             )
             tokens_used = res.telemetry.prompt_tokens + res.telemetry.completion_tokens
-            if isinstance(res.output, SynthesizedAnswer) and not res.output.answer.startswith("mock_"):
-                answer_text = res.output.answer
-                confidence = res.output.confidence
+            if isinstance(res.output, SynthesizedAnswer):
+                if res.output.can_answer is False:
+                    return GroundedResponse(
+                        answer=res.output.answer
+                        or f"Insufficient verified evidence in the indexed knowledge base to answer '{query}'.",
+                        citations=[],
+                        confidence=0.0,
+                        faithfulness_score=1.0,
+                        unsupported_claims=[],
+                        refused=True,
+                        tokens_used=tokens_used,
+                    )
+                if not res.output.answer.startswith("mock_"):
+                    answer_text = res.output.answer
+                    confidence = res.output.confidence
 
         if not answer_text:
-            snippets = [
-                f"{(c.parent_content or c.content).strip()} [{c.filename}, p.{c.page_number}]"
-                for c in chunks[:2]
-            ]
-            answer_text = " ".join(snippets)
+            selected_snippets: list[str] = []
+            for c in chunks[:2]:
+                raw_text = (c.parent_content or c.content).strip()
+                sents = [s.strip() for s in SENTENCE_RE.split(raw_text) if s.strip()]
+                matching = [
+                    s
+                    for s in sents
+                    if (set(TOKEN_RE.findall(s.lower())) - STOP_WORDS) & q_tokens
+                ]
+                excerpt_text = " ".join(matching) if matching else raw_text
+                selected_snippets.append(f"{excerpt_text} [{c.filename}, p.{c.page_number}]")
+            answer_text = " ".join(selected_snippets)
             confidence = round(min(0.95, 0.55 + (0.4 * query_overlap)), 2)
 
         faithfulness, unsupported = compute_faithfulness(answer_text, context_texts)

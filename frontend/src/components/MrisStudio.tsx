@@ -12,6 +12,7 @@ import {
   Upload,
 } from "lucide-react";
 import {
+  AdversarialEvalReport,
   ChunkDetail,
   ChunkStrategy,
   DocumentItem,
@@ -56,6 +57,7 @@ export function MrisStudio() {
   const [uploadFile, setUploadFile] = useState<File | null>(null);
 
   const [evalReport, setEvalReport] = useState<EvalComparisonReport | null>(null);
+  const [advReport, setAdvReport] = useState<AdversarialEvalReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -192,6 +194,19 @@ export function MrisStudio() {
       setEvalReport(report);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "RAGAS comparison failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRunAdversarial() {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const report = await mrisApi.runAdversarialEval();
+      setAdvReport(report);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Adversarial suite failed");
     } finally {
       setBusy(false);
     }
@@ -582,13 +597,22 @@ export function MrisStudio() {
                   Recall, Precision, MRR, NDCG@k, Faithfulness, and Hallucination Refusal.
                 </p>
               </div>
-              <button
-                onClick={() => void handleRunComparison()}
-                disabled={busy}
-                className="rounded-xl bg-cyan-600 px-4 py-2 text-xs font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
-              >
-                {busy ? "Benchmarking 4 Strategies..." : "Run 4-Strategy RAGAS Comparison"}
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={() => void handleRunComparison()}
+                  disabled={busy}
+                  className="rounded-xl bg-cyan-600 px-4 py-2 text-xs font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
+                >
+                  {busy ? "Running..." : "Run 4-Strategy RAGAS Comparison"}
+                </button>
+                <button
+                  onClick={() => void handleRunAdversarial()}
+                  disabled={busy}
+                  className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+                >
+                  {busy ? "Running..." : "Run Adversarial Stress Suite"}
+                </button>
+              </div>
             </div>
 
             {evalReport && (
@@ -640,6 +664,41 @@ export function MrisStudio() {
                       ))}
                     </tbody>
                   </table>
+                </div>
+              </div>
+            )}
+
+            {advReport && (
+              <div className="space-y-4 rounded-2xl border border-amber-500/30 bg-[#0d1526]/85 p-5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-amber-300">
+                    Adversarial &amp; Robustness Probes ({advReport.defended_cases}/
+                    {advReport.total_cases} defended · {advReport.defense_rate}%)
+                  </h3>
+                  <span className="text-xs text-slate-400">
+                    Avg latency: {advReport.avg_latency_ms} ms
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {advReport.cases.map((c) => (
+                    <div
+                      key={c.case_id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950 px-4 py-2.5 text-xs"
+                    >
+                      <span className="font-mono text-amber-300">{c.case_id}</span>
+                      <span className="text-slate-300">{c.category}</span>
+                      <span className="text-slate-400">{c.latency_ms} ms</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                          c.defended
+                            ? "bg-emerald-500/20 text-emerald-300"
+                            : "bg-rose-500/20 text-rose-300"
+                        }`}
+                      >
+                        {c.defended ? "DEFENDED" : "EXPOSED"} ({c.actual_behavior})
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}

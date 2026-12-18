@@ -40,8 +40,10 @@ class QueryIntelligence:
                         SystemMessage(
                             content=(
                                 "Rewrite the user's query using conversation history so it is "
-                                "standalone, generate 2 concise retrieval expansions, and split "
-                                "multi-part questions into sub_queries."
+                                "standalone, generate 2 concise retrieval expansions containing "
+                                "domain synonyms and alternative phrasings (e.g. workers->employees, "
+                                "trip->travel, paperwork->receipts), and split multi-part "
+                                "questions into sub_queries."
                             )
                         ),
                         HumanMessage(

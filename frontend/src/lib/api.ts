@@ -105,6 +105,24 @@ export interface EvalComparisonReport {
   strategies: StrategyMetrics[];
 }
 
+export interface AdversarialProbeResult {
+  case_id: string;
+  category: string;
+  defended: boolean;
+  expected_behavior: string;
+  actual_behavior: string;
+  latency_ms: number;
+}
+
+export interface AdversarialEvalReport {
+  generated_at: string;
+  total_cases: number;
+  defended_cases: number;
+  defense_rate: number;
+  avg_latency_ms: number;
+  cases: AdversarialProbeResult[];
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
@@ -176,5 +194,7 @@ export const mrisApi = {
   inspectKg: (kbId: string) => request<KGResponse>(`/api/v1/kg/${kbId}`),
   runEvalComparison: () =>
     request<EvalComparisonReport>("/api/v1/evals/compare", { method: "POST" }),
+  runAdversarialEval: () =>
+    request<AdversarialEvalReport>("/api/v1/evals/adversarial", { method: "POST" }),
   latestEval: () => request<EvalComparisonReport | null>("/api/v1/evals/latest"),
 };
